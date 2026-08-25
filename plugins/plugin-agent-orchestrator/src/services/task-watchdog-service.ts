@@ -32,10 +32,7 @@ import {
   Service,
 } from "@elizaos/core";
 import { getSessionSpendUsd, readSpendCapUsd } from "./spend-allowance.js";
-import {
-  isInFlightSessionStatus,
-  TERMINAL_SESSION_STATUSES,
-} from "./types.js";
+import { isInFlightSessionStatus, TERMINAL_SESSION_STATUSES } from "./types.js";
 
 export const TASK_WATCHDOG_SERVICE_TYPE = "ORCHESTRATOR_TASK_WATCHDOG";
 

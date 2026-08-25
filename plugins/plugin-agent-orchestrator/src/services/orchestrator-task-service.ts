@@ -7312,7 +7312,11 @@ export class OrchestratorTaskService extends Service {
       try {
         // Mark the stop administrative BEFORE stopping so the swarm
         // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
-        await markSessionAdministrativelyStopped(acp, victim.id, "idle_reclaim");
+        await markSessionAdministrativelyStopped(
+          acp,
+          victim.id,
+          "idle_reclaim",
+        );
         const stillIdle = await acp.getSession(victim.id);
         if (!stillIdle || !isPromptableIdleSessionStatus(stillIdle.status)) {
           continue;

@@ -303,8 +303,8 @@ describe("admission queue integration (#13772)", () => {
     const a = await newTask(store, "a");
     await service.spawnAgentForTask(a);
     const liveSession = acp.listSessions()[0];
-    expect(liveSession?.id).toBeTruthy();
-    acp.setStatus(liveSession!.id, "ready");
+    if (!liveSession) throw new Error("expected a live session");
+    acp.setStatus(liveSession.id, "ready");
     expect(acp.listSessions()[0]?.status).toBe("ready");
 
     await store.updateTask(a, { status: "done" });
@@ -340,8 +340,8 @@ describe("admission queue integration (#13772)", () => {
     const a = await newTask(store, "a");
     await service.spawnAgentForTask(a);
     const liveSession = acp.listSessions()[0];
-    expect(liveSession?.id).toBeTruthy();
-    acp.setStatus(liveSession!.id, "busy");
+    if (!liveSession) throw new Error("expected a live session");
+    acp.setStatus(liveSession.id, "busy");
     await store.updateTask(a, { status: "done" });
 
     const b = await newTask(store, "b");
@@ -394,10 +394,10 @@ describe("admission queue integration (#13772)", () => {
     const a = await newTask(store, "a");
     await service.spawnAgentForTask(a);
     const liveSession = acp.listSessions()[0];
-    expect(liveSession?.id).toBeTruthy();
-    acp.setStatus(liveSession!.id, "ready");
+    if (!liveSession) throw new Error("expected a live session");
+    acp.setStatus(liveSession.id, "ready");
     await store.updateTask(a, { status: "done" });
-    acp.snapshotReadyThenFlipBusyId = liveSession!.id;
+    acp.snapshotReadyThenFlipBusyId = liveSession.id;
 
     const b = await newTask(store, "b");
     const detail = await service.spawnAgentForTask(b);
