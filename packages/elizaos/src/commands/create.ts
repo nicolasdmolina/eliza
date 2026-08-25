@@ -99,10 +99,14 @@ async function promptLanguage(
 ): Promise<string | undefined> {
   const template = getTemplateById(templateId);
   if (!template) return undefined;
+  // Honor an explicit `--language` before applying a single-language default.
+  // Otherwise TypeScript-only templates swallow `--language python` and the
+  // later unsupported-language check never sees the requested value (#28395).
+  const requested = initial?.trim();
+  if (requested) return requested;
   if (template.languages.length <= 1) {
     return template.languages[0];
   }
-  if (initial) return initial;
 
   const choice = await clack.select({
     message: "Select a language:",

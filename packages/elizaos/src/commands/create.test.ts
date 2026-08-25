@@ -66,6 +66,7 @@ vi.mock("../scaffold.js", () => ({
 
 describe("create command", () => {
   afterEach(() => {
+    vi.clearAllMocks();
     vi.restoreAllMocks();
   });
 
@@ -109,5 +110,75 @@ describe("create command", () => {
     expect(buildPluginTemplateValues).toHaveBeenCalledWith(
       expect.objectContaining({ elizaVersion: "test-version" }),
     );
+  });
+
+  it("rejects an explicit unsupported --language on a single-language project before rendering", async () => {
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`exit:${code}`);
+    });
+
+    await expect(
+      create("codex-language-probe", {
+        language: "python",
+        skipUpstream: true,
+        template: "project",
+        yes: true,
+      }),
+    ).rejects.toThrow("exit:1");
+
+    expect(clack.cancel).toHaveBeenCalledWith(
+      "Template 'Project' does not support language 'python'.",
+    );
+    expect(clack.select).not.toHaveBeenCalled();
+    expect(clack.text).not.toHaveBeenCalled();
+    expect(renderTemplateTree).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it("rejects an explicit unsupported --language on a single-language plugin before rendering", async () => {
+    vi.mocked(getTemplateById).mockReturnValue({
+      description: "Plugin",
+      id: "plugin",
+      languages: ["typescript"],
+      name: "Plugin",
+      version: 1,
+    } as never);
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`exit:${code}`);
+    });
+
+    await expect(
+      create("language-probe-plugin", {
+        language: "python",
+        skipUpstream: true,
+        template: "plugin",
+        yes: true,
+      }),
+    ).rejects.toThrow("exit:1");
+
+    expect(clack.cancel).toHaveBeenCalledWith(
+      "Template 'Plugin' does not support language 'python'.",
+    );
+    expect(renderTemplateTree).not.toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it("keeps an explicit supported --language and omitted-language single-template create successful", async () => {
+    await create("language-ok-explicit", {
+      language: "typescript",
+      skipUpstream: true,
+      template: "project",
+      yes: true,
+    });
+    expect(renderTemplateTree).toHaveBeenCalledTimes(1);
+
+    vi.mocked(renderTemplateTree).mockClear();
+    await create("language-ok-omitted", {
+      skipUpstream: true,
+      template: "project",
+      yes: true,
+    });
+    expect(renderTemplateTree).toHaveBeenCalledTimes(1);
+    expect(clack.select).not.toHaveBeenCalled();
   });
 });
