@@ -50,6 +50,12 @@ class FakeAcp {
   private readonly sessions = new Map<string, SessionInfo>();
   private handler: EventHandler | undefined;
   private counter = 0;
+  /**
+   * When set, `listSessions` returns a snapshot copy then immediately flips the
+   * live session to `busy` so reclaim's getSession re-check observes a follow-up
+   * that started between the candidate scan and stop.
+   */
+  snapshotReadyThenFlipBusyId: string | undefined;
 
   constructor(
     private readonly maxSessions: number,
@@ -120,11 +126,25 @@ class FakeAcp {
   }
 
   listSessions(): SessionInfo[] {
-    return [...this.sessions.values()];
+    const all = [...this.sessions.values()];
+    const flipId = this.snapshotReadyThenFlipBusyId;
+    if (!flipId) return all;
+    const copies = all.map((session) => ({ ...session }));
+    const live = this.sessions.get(flipId);
+    if (live && live.status === "ready") live.status = "busy";
+    return copies;
   }
 
   async getSession(id: string): Promise<SessionInfo | null> {
     return this.sessions.get(id) ?? null;
+  }
+
+  setStatus(id: string, status: SessionInfo["status"]): void {
+    const session = this.sessions.get(id);
+    if (!session) {
+      throw new Error(`FakeAcp.setStatus: unknown session ${id}`);
+    }
+    session.status = status;
   }
 
   async stopSession(id: string): Promise<void> {
@@ -277,16 +297,16 @@ describe("admission queue integration (#13772)", () => {
     });
     await service.start();
 
-    // Task A takes the only worker slot; its ACP session is keepAlive (stays
-    // `running` at the transport even after the task finishes).
+    // Task A takes the only worker slot. Production keepAlive completion parks
+    // the ACP session as promptable-idle (`ready`) while the durable task is
+    // already terminal — that retained idle session is what reclamation targets.
     const a = await newTask(store, "a");
     await service.spawnAgentForTask(a);
     const liveSession = acp.listSessions()[0];
-    expect(liveSession?.status).toBe("running");
+    expect(liveSession?.id).toBeTruthy();
+    acp.setStatus(liveSession!.id, "ready");
+    expect(acp.listSessions()[0]?.status).toBe("ready");
 
-    // Task A reaches a terminal status WITHOUT its ACP session ending — the
-    // keepAlive session now pins a slot with no live work. Mark it done directly
-    // in the store to model that.
     await store.updateTask(a, { status: "done" });
 
     // Task B queues behind the pinned slot, then a drain reclaims A's idle
@@ -306,6 +326,90 @@ describe("admission queue integration (#13772)", () => {
     expect(
       acp.listSessions().find((s) => s.id === liveSession?.id)?.status,
     ).toBe("stopped");
+    await service.stop();
+  });
+
+  it("does not reclaim a busy follow-up on a terminal keepAlive task under cap-1 pressure", async () => {
+    const acp = new FakeAcp(1);
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const service = new OrchestratorTaskService(makeRuntime(acp) as never, {
+      store,
+    });
+    await service.start();
+
+    const a = await newTask(store, "a");
+    await service.spawnAgentForTask(a);
+    const liveSession = acp.listSessions()[0];
+    expect(liveSession?.id).toBeTruthy();
+    acp.setStatus(liveSession!.id, "busy");
+    await store.updateTask(a, { status: "done" });
+
+    const b = await newTask(store, "b");
+    const detail = await service.spawnAgentForTask(b);
+    expect(detail?.admission?.state).toBe("queued");
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await service.getAdmissionSnapshot()).queueDepth).toBe(1);
+    expect(
+      acp.listSessions().find((s) => s.id === liveSession?.id)?.status,
+    ).toBe("busy");
+    expect(acp.listSessions().some((s) => s.status === "stopped")).toBe(false);
+    await service.stop();
+  });
+
+  it("does not reclaim an in-flight running keepAlive session whose task is terminal", async () => {
+    const acp = new FakeAcp(1);
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const service = new OrchestratorTaskService(makeRuntime(acp) as never, {
+      store,
+    });
+    await service.start();
+
+    const a = await newTask(store, "a");
+    await service.spawnAgentForTask(a);
+    const liveSession = acp.listSessions()[0];
+    expect(liveSession?.status).toBe("running");
+    await store.updateTask(a, { status: "done" });
+
+    const b = await newTask(store, "b");
+    const detail = await service.spawnAgentForTask(b);
+    expect(detail?.admission?.state).toBe("queued");
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await service.getAdmissionSnapshot()).queueDepth).toBe(1);
+    expect(
+      acp.listSessions().find((s) => s.id === liveSession?.id)?.status,
+    ).toBe("running");
+    await service.stop();
+  });
+
+  it("re-checks immediately before stop and skips a ready session that became busy", async () => {
+    const acp = new FakeAcp(1);
+    const store = new OrchestratorTaskStore({ backend: "memory" });
+    const service = new OrchestratorTaskService(makeRuntime(acp) as never, {
+      store,
+    });
+    await service.start();
+
+    const a = await newTask(store, "a");
+    await service.spawnAgentForTask(a);
+    const liveSession = acp.listSessions()[0];
+    expect(liveSession?.id).toBeTruthy();
+    acp.setStatus(liveSession!.id, "ready");
+    await store.updateTask(a, { status: "done" });
+    acp.snapshotReadyThenFlipBusyId = liveSession!.id;
+
+    const b = await newTask(store, "b");
+    const detail = await service.spawnAgentForTask(b);
+    expect(detail?.admission?.state).toBe("queued");
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await service.getAdmissionSnapshot()).queueDepth).toBe(1);
+    expect(
+      acp.listSessions().find((s) => s.id === liveSession?.id)?.status,
+    ).toBe("busy");
+    expect(acp.listSessions().some((s) => s.status === "stopped")).toBe(false);
+    await service.stop();
   });
 
   it("spawns the read-only verifier at full worker cap via system headroom", async () => {

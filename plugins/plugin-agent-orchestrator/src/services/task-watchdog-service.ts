@@ -32,7 +32,10 @@ import {
   Service,
 } from "@elizaos/core";
 import { getSessionSpendUsd, readSpendCapUsd } from "./spend-allowance.js";
-import { TERMINAL_SESSION_STATUSES } from "./types.js";
+import {
+  isInFlightSessionStatus,
+  TERMINAL_SESSION_STATUSES,
+} from "./types.js";
 
 export const TASK_WATCHDOG_SERVICE_TYPE = "ORCHESTRATOR_TASK_WATCHDOG";
 
@@ -60,8 +63,9 @@ export interface StalledSession {
 }
 
 /**
- * Pure: which active (non-terminal) sessions have been idle longer than
- * `stallMs` as of `nowMs`. Terminal sessions are never "stalled" — they're done.
+ * Pure: which in-flight sessions have been idle longer than `stallMs` as of
+ * `nowMs`. Terminal sessions are done, not stalled. Retained promptable-idle
+ * (`ready`) sessions are waiting for a follow-up, not silent in-flight work.
  */
 export function detectStalledSessions(
   sessions: WatchdogSessionView[],
@@ -70,7 +74,7 @@ export function detectStalledSessions(
 ): StalledSession[] {
   const stalled: StalledSession[] = [];
   for (const s of sessions) {
-    if (TERMINAL_SESSION_STATUSES.has(s.status)) continue;
+    if (!isInFlightSessionStatus(s.status)) continue;
     const idleMs = nowMs - s.lastActivityMs;
     if (idleMs >= stallMs) stalled.push({ id: s.id, idleMs });
   }

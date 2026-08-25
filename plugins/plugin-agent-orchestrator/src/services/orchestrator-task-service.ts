@@ -228,6 +228,7 @@ import {
 import {
   AdmissionQueueFullError,
   type ApprovalPreset,
+  isPromptableIdleSessionStatus,
   SessionCapError,
   type SessionInfo,
   type SpawnResult,
@@ -7266,16 +7267,16 @@ export class OrchestratorTaskService extends Service {
   }
 
   /**
-   * Free one worker slot for the queue by stopping the oldest live keepAlive
-   * session whose owning task has already reached a terminal state. Such a
-   * session is finished work holding a slot; reclaiming it is safe and unblocks
-   * queued tasks (starvation guard #2). Returns true when a session was stopped.
+   * Free one worker slot for the queue by stopping the oldest promptable-idle
+   * keepAlive session whose owning task is already terminal. In-flight follow-ups
+   * (`busy` / `running` / tool execution) must not be reclaimed even when the
+   * durable owner is terminal. Returns true when a session was stopped.
    */
   private async reclaimIdleSession(acp: AcpService): Promise<boolean> {
     const sessions = await acp.listSessions();
     const candidates: Array<{ id: string; createdAt: number }> = [];
     for (const session of sessions) {
-      if (TERMINAL_SESSION_STATUSES.has(session.status)) continue;
+      if (!isPromptableIdleSessionStatus(session.status)) continue;
       // Resolve via `resolveTaskId`, not the in-memory `sessionTaskIndex`
       // directly: after a parent restart the index is empty but pre-restart
       // keepAlive sessions are still live, so the session→task mapping only
@@ -7303,26 +7304,35 @@ export class OrchestratorTaskService extends Service {
           : 0;
       return aTime - bTime || a.id.localeCompare(b.id);
     });
-    const victim = candidates[0];
-    if (!victim) return false;
-    try {
-      // Mark the stop administrative BEFORE stopping so the swarm
-      // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
-      await markSessionAdministrativelyStopped(acp, victim.id, "idle_reclaim");
-      await acp.stopSession(victim.id);
-      this.log("info", "reclaimed idle keepAlive session for queued task", {
-        sessionId: victim.id,
-      });
-      return true;
-    } catch (err) {
-      // error-policy:J7 idle-reclaim is a best-effort starvation guard; a failed
-      // stop is reported (so a wedged session is visible) but must not abort the
-      // drain — the reconcile tick retries.
-      this.runtime.reportError("OrchestratorTask.reclaimIdleSession", err, {
-        sessionId: victim.id,
-      });
-      return false;
+    for (const victim of candidates) {
+      const live = await acp.getSession(victim.id);
+      // Re-check immediately before stop: a follow-up can flip `ready` → `busy`
+      // between the candidate scan and this point.
+      if (!live || !isPromptableIdleSessionStatus(live.status)) continue;
+      try {
+        // Mark the stop administrative BEFORE stopping so the swarm
+        // coordinator's `stopped` synthesis reads it as lifecycle plumbing.
+        await markSessionAdministrativelyStopped(acp, victim.id, "idle_reclaim");
+        const stillIdle = await acp.getSession(victim.id);
+        if (!stillIdle || !isPromptableIdleSessionStatus(stillIdle.status)) {
+          continue;
+        }
+        await acp.stopSession(victim.id);
+        this.log("info", "reclaimed idle keepAlive session for queued task", {
+          sessionId: victim.id,
+        });
+        return true;
+      } catch (err) {
+        // error-policy:J7 idle-reclaim is a best-effort starvation guard; a failed
+        // stop is reported (so a wedged session is visible) but must not abort the
+        // drain — the reconcile tick retries.
+        this.runtime.reportError("OrchestratorTask.reclaimIdleSession", err, {
+          sessionId: victim.id,
+        });
+        return false;
+      }
     }
+    return false;
   }
 
   private acp(): AcpService | undefined {

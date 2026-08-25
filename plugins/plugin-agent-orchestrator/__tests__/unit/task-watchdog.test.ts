@@ -39,6 +39,32 @@ describe("detectStalledSessions (#8901)", () => {
     ];
     expect(detectStalledSessions(sessions, NOW, STALL)).toEqual([]);
   });
+
+  it("never flags promptable-idle ready sessions, including at the default 180s threshold", () => {
+    const sessions: WatchdogSessionView[] = [
+      { id: "ready-exact", status: "ready", lastActivityMs: NOW - STALL },
+      { id: "ready-long", status: "ready", lastActivityMs: NOW - 9_999_999 },
+    ];
+    expect(detectStalledSessions(sessions, NOW, STALL)).toEqual([]);
+  });
+
+  it("flags in-flight running, busy, and tool_running sessions idle at the default 180s threshold", () => {
+    const sessions: WatchdogSessionView[] = [
+      { id: "run", status: "running", lastActivityMs: NOW - STALL },
+      { id: "busy", status: "busy", lastActivityMs: NOW - STALL },
+      { id: "tool", status: "tool_running", lastActivityMs: NOW - STALL },
+      {
+        id: "fresh-busy",
+        status: "busy",
+        lastActivityMs: NOW - (STALL - 1),
+      },
+    ];
+    expect(
+      detectStalledSessions(sessions, NOW, STALL)
+        .map((s) => s.id)
+        .sort(),
+    ).toEqual(["busy", "run", "tool"]);
+  });
 });
 
 describe("TaskWatchdogService.runOnce (#8901)", () => {
@@ -96,6 +122,50 @@ describe("TaskWatchdogService.runOnce (#8901)", () => {
     activity = NOW - 200_000; // stalls again
     await svc.runOnce(NOW + 2_000);
     expect(sendToSession).toHaveBeenCalledTimes(2); // re-grilled
+  });
+
+  it("does not grill a retained ready session across repeated ticks at the default stall threshold", async () => {
+    const sendToSession = vi.fn(async () => ({}));
+    const acp = {
+      listSessions: async () => [
+        {
+          id: "retained",
+          status: "ready",
+          lastActivityAt: new Date(NOW - STALL),
+        },
+      ],
+      sendToSession,
+    };
+    const svc = new TaskWatchdogService(makeRuntime(acp));
+
+    expect(await svc.runOnce(NOW)).toEqual([]);
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(svc.getStalledSessionIds()).toEqual([]);
+
+    await svc.runOnce(NOW + 60_000);
+    await svc.runOnce(NOW + 120_000);
+    expect(sendToSession).not.toHaveBeenCalled();
+    expect(svc.getStalledSessionIds()).toEqual([]);
+  });
+
+  it("grills an in-flight busy session idle at the default 180s threshold", async () => {
+    const sendToSession = vi.fn(async () => ({}));
+    const acp = {
+      listSessions: async () => [
+        {
+          id: "follow-up",
+          status: "busy",
+          lastActivityAt: new Date(NOW - STALL),
+        },
+      ],
+      sendToSession,
+    };
+    const svc = new TaskWatchdogService(makeRuntime(acp));
+
+    const stalled = await svc.runOnce(NOW);
+    expect(stalled.map((s) => s.id)).toEqual(["follow-up"]);
+    expect(sendToSession).toHaveBeenCalledTimes(1);
+    expect(sendToSession).toHaveBeenCalledWith("follow-up", STALL_GRILL_PROMPT);
   });
 });
 

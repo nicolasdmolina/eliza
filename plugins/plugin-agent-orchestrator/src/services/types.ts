@@ -140,6 +140,27 @@ export const TERMINAL_SESSION_STATUSES: ReadonlySet<string> = new Set([
   "cancelled",
 ]);
 
+/**
+ * Retained ACP sessions waiting for a follow-up. They occupy a worker slot
+ * after the durable owner task is terminal, but they are not in-flight work:
+ * the stalled-worker watchdog must not grill them, and capacity reclamation
+ * may stop them only while they remain in this state.
+ */
+export const PROMPTABLE_IDLE_SESSION_STATUSES: ReadonlySet<string> = new Set([
+  "ready",
+]);
+
+export function isPromptableIdleSessionStatus(status: string): boolean {
+  return PROMPTABLE_IDLE_SESSION_STATUSES.has(status);
+}
+
+export function isInFlightSessionStatus(status: string): boolean {
+  return (
+    !TERMINAL_SESSION_STATUSES.has(status) &&
+    !isPromptableIdleSessionStatus(status)
+  );
+}
+
 export type SessionEventCallback = (
   sessionId: string,
   event: SessionEventName,

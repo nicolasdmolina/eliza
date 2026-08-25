@@ -31,4 +31,34 @@ describe("task-watchdog-service", () => {
     expect(stalled[0].id).toBe("stalled-1");
     expect(stalled[0].idleMs).toBe(200_000);
   });
+
+  it("never flags promptable-idle ready sessions, including at the default 180s threshold", () => {
+    const now = 1_000_000;
+    const threshold = 180_000;
+    const sessions: WatchdogSessionView[] = [
+      { id: "ready-exact", status: "ready", lastActivityMs: now - threshold },
+      { id: "ready-long", status: "ready", lastActivityMs: now - 9_999_999 },
+    ];
+    expect(detectStalledSessions(sessions, now, threshold)).toEqual([]);
+  });
+
+  it("flags in-flight running, busy, and tool_running sessions idle at the default 180s threshold", () => {
+    const now = 1_000_000;
+    const threshold = 180_000;
+    const sessions: WatchdogSessionView[] = [
+      { id: "run", status: "running", lastActivityMs: now - threshold },
+      { id: "busy", status: "busy", lastActivityMs: now - threshold },
+      { id: "tool", status: "tool_running", lastActivityMs: now - threshold },
+      {
+        id: "fresh-busy",
+        status: "busy",
+        lastActivityMs: now - (threshold - 1),
+      },
+    ];
+    expect(
+      detectStalledSessions(sessions, now, threshold)
+        .map((s) => s.id)
+        .sort(),
+    ).toEqual(["busy", "run", "tool"]);
+  });
 });
